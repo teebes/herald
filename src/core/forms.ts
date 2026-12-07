@@ -6,6 +6,7 @@ export interface EntityForm {
   schema: Record<string, any>,
   data: Record<string, any>,
   action?: string,
+  changesOnly?: boolean,
   submitLabel?: string
     slot?: Component,
 }

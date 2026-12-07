@@ -53,6 +53,7 @@ const props = defineProps<{
   schema: any;
   data: any;
   action: string;
+  changesOnly?: boolean;
   submitLabel?: string;
 }>();
 
@@ -86,10 +87,14 @@ const validSchema = computed(() => {
 
 
 const submit = async () => {
+  // A room opened from the map may have newer details on the server.
+  const payload = props.changesOnly
+    ? Object.fromEntries(Object.entries(formData).filter(([key, value]) => value !== props.data[key]))
+    : formData;
   if (props.data.id) {
-    formData.id = props.data.id;
+    payload.id = props.data.id;
   }
-  await store.dispatch(props.action, formData);
+  await store.dispatch(props.action, payload);
   store.commit('ui/notification_set', 'Saved Changes');
   store.commit('ui/modal/close');
   emit('close');

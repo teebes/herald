@@ -88,7 +88,7 @@ for (const olderFinishesFirst of [true, false]) {
       requests[0].resolve({ data: room(1) });
       assert.equal(await firstView, undefined);
     }
-    // The duplicate request from the same map click is also obsolete.
+    // An explicit newer fetch supersedes the map selection's response too.
     requests[1].resolve({ data: room(2, 'Older details') });
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(selections, [2, 2]);

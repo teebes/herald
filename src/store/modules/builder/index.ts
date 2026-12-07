@@ -34,6 +34,7 @@ interface BuilderState {
   world_factions: {}[];
   cancelPreviousRequest: any;
   room_fetch_request: symbol | null;
+  selected_room_load: { worldId: number; roomId: number; details: Promise<any>; cancel: () => void } | null;
 }
 
 const initial_state = (): BuilderState => {
@@ -56,6 +57,7 @@ const initial_state = (): BuilderState => {
     // Axios request cancellation helper
     cancelPreviousRequest: null,
     room_fetch_request: null,
+    selected_room_load: null,
   };
 };
 
@@ -310,11 +312,13 @@ const actions = {
     // Optimistically update store
     commit("room_set", room);
 
-    // Dispatch fetch
-    dispatch("room_fetch", {
+    const details = dispatch("room_fetch", {
       world_id: state.world.id,
       room_id: room.id,
       cancelToken: source.token
+    });
+    commit("selected_room_load_set", {
+      worldId: state.world.id, roomId: room.id, details, cancel: source.cancel
     });
 
     // If the clicked room is taking us to a new zone,
@@ -331,8 +335,7 @@ const actions = {
   },
 
   room_fetch: async ({ commit, state }, { world_id, room_id, cancelToken }) => {
-    // Map clicks and room-view mounts both fetch details. Only the newest
-    // request may update the selection, even if an older one wasn't cancelled.
+    // Only the newest request may update the selection.
     const request = Symbol();
     commit("room_fetch_request_set", request);
     const isCurrentRequest = () =>
@@ -368,16 +371,22 @@ const actions = {
   },
 
   room_save: async ({ state, commit, dispatch }, payload) => {
+    if (!state.room || (payload.id != null && payload.id != state.room.id)) {
+      throw new Error("The selected room has changed.");
+    }
+    const worldId = state.world.id;
     const old_room = { ...state.room };
     const resp = await axios.put(
-      `/builder/worlds/${state.world.id}/rooms/${state.room.id}/`,
+      `/builder/worlds/${worldId}/rooms/${old_room.id}/`,
       payload
     );
     const new_room = resp.data;
-    commit("room_details_set", new_room);
+    if (state.world?.id != worldId) return new_room;
     commit("map_deindex", [old_room]);
     commit("map_add", [new_room]);
-    if (new_room.zone.id != state.zone.id) {
+    if (state.room?.id != new_room.id) return new_room;
+    commit("room_details_set", new_room);
+    if (new_room.zone.id != state.zone?.id) {
       dispatch("zone_fetch", {
         world_id: state.world.id,
         zone_id: new_room.zone.id
@@ -576,21 +585,31 @@ const mutations = {
   room_set: (state, room) => {
     state.room = room;
     state.room_details_loaded = false;
+    state.selected_room_load = null;
+    state.room_fetch_request = null;
   },
 
   room_details_set: (state, room) => {
     state.room = room;
     state.room_details_loaded = true;
+    state.room_fetch_request = null;
+  },
+
+  selected_room_load_set: (state, load) => {
+    state.selected_room_load = load;
   },
 
   room_fetch_request_set: (state, request) => {
     state.room_fetch_request = request;
     state.room_details_loaded = false;
+    state.selected_room_load = null;
   },
 
   room_clear: (state) => {
     state.room = null;
     state.room_details_loaded = false;
+    state.selected_room_load = null;
+    state.room_fetch_request = null;
   },
 
   zone_set: (state, zone) => {

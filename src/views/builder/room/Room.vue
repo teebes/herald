@@ -61,7 +61,7 @@
 </template>
 
 <script lang='ts' setup>
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useStore } from "vuex";
 import { useRoute, useRouter } from "vue-router";
 import Map from "@/components/ui/Map.vue";
@@ -77,10 +77,29 @@ const router = useRouter();
 const roomRequest = axios.CancelToken.source();
 const openingEditor = ref(false);
 let pendingDetails: Promise<any> | undefined;
+let cancelSelectionLoad: (() => void) | undefined;
 
 const map = computed(() => store.state.builder.map);
 const center_key = computed(() => store.state.builder.room.key);
 const room = computed(() => store.state.builder.room);
+const editFields = BUILDER_FORMS.ROOM_INFO.flatMap(field =>
+  field.children ? field.children.map(child => child.attr) : [field.attr]
+);
+const mapCanOpenForm = computed(() => {
+  const selected = room.value;
+  if (!selected || !editFields.every(field => selected[field] !== undefined)) return false;
+  const builder = store.state.builder.world.builder_info;
+  return builder.builder_rank >= 2 || builder.builder_assignments?.some(assignment =>
+    assignment.key === selected.key || assignment.key === selected.zone?.key
+  );
+});
+watch(() => room.value?.id, (id, previousId) => {
+  const modal = store.state.ui.modal;
+  if (id !== previousId && modal.isOpen && modal.props.action === "builder/room_save" &&
+      modal.props.data.id === previousId) {
+    store.commit("ui/modal/close");
+  }
+});
 const roomDoors = computed<any[]>(() => {
   if (!room.value.doors) return [];
   const doors: {}[] = [];
@@ -123,6 +142,14 @@ const fetchRoomDetails = () => {
 
 onMounted(async () => {
   window.addEventListener("keypress", onTypeE);
+  // Map selection already loads the room and its zone, even on the world overview.
+  const selection = store.state.builder.selected_room_load;
+  if (selection && selection.worldId == route.params.world_id && selection.roomId == route.params.room_id) {
+    store.commit("builder/selected_room_load_set", null);
+    cancelSelectionLoad = selection.cancel;
+    pendingDetails = selection.details.finally(() => { pendingDetails = undefined; });
+    return;
+  }
   const room = await fetchRoomDetails();
   if (!room || roomRequest.token.reason) return;
 
@@ -137,6 +164,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   roomRequest.cancel();
+  cancelSelectionLoad?.();
   window.removeEventListener("keypress", onTypeE);
 });
 
@@ -145,7 +173,7 @@ const editInfo = async () => {
   if (room.value?.id != roomId || openingEditor.value || roomRequest.token.reason) return;
   openingEditor.value = true;
   try {
-    if (!store.state.builder.room_details_loaded) {
+    if (!store.state.builder.room_details_loaded && !mapCanOpenForm.value) {
       const details = await fetchRoomDetails();
       if (!details || !store.state.builder.room_details_loaded) return;
     }
@@ -154,6 +182,7 @@ const editInfo = async () => {
     store.commit("ui/modal/open_form", {
       data: room.value,
       schema: BUILDER_FORMS.ROOM_INFO,
+      changesOnly: true,
       action: "builder/room_save"
     });
   } finally {
@@ -180,6 +209,7 @@ const onEditDescription = () => {
 };
 
 const onMapClickRoom = (room) => {
+  if (room.id == route.params.room_id) return;
   store.dispatch("builder/room_select", room);
   router.push({
     name: 'builder_room_index',

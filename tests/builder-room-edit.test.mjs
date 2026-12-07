@@ -44,7 +44,7 @@ const room = (id = 2) => ({
 });
 const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await nextTick(); };
 
-function fixture(t) {
+function fixture(t, { selectedRoom, rank = 3, assignments = [], deferMount = false } = {}) {
   const requests = [];
   const request = config => new Promise((resolve, reject) => requests.push({ config, resolve, reject }));
   request.put = (url, data) => request({ method: 'put', url, data });
@@ -68,13 +68,20 @@ function fixture(t) {
   }, module, module.exports);
   const { Room, builder, ui } = module.exports;
   const store = createStore({ modules: { builder, ui } });
-  store.commit('builder/world_set', { id: 1, factions: [], builder_info: { builder_rank: 3 } });
+  store.commit('builder/world_set', {
+    id: 1, factions: [], builder_info: { builder_rank: rank, builder_assignments: assignments },
+  });
   store.commit('builder/zone_set', { id: 1 });
   store.commit('builder/room_set', room());
   store.commit('builder/map_add', [room()]);
+  if (selectedRoom) store.dispatch('builder/room_select', selectedRoom);
 
   // Minimal Vue host: retain rendered elements and handlers without a DOM dependency.
-  const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null });
+  const node = (type, text = '') => ({
+    type, text, props: {}, children: [], parent: null,
+    addEventListener(name, fn) { this.props[name] = fn; },
+    get options() { return this.children; },
+  });
   const remove = child => {
     if (child.parent) child.parent.children.splice(child.parent.children.indexOf(child), 1);
     child.parent = null;
@@ -97,8 +104,9 @@ function fixture(t) {
   const app = renderer.createApp(Room);
   app.use(store);
   app.component('router-link', { render: () => null });
-  app.mount(root);
-  let mounted = true;
+  let mounted = false;
+  const mount = () => { app.mount(root); mounted = true; };
+  if (!deferMount) mount();
   const unmount = () => { if (mounted) app.unmount(); mounted = false; };
   t.after(() => { unmount(); globalThis.window = oldWindow; });
   const find = (el, predicate) => predicate(el) ? el : el.children.map(child => find(child, predicate)).find(Boolean);
@@ -108,10 +116,35 @@ function fixture(t) {
     const modal = store.state.ui.modal;
     return renderToString(createSSRApp({ render: () => h(modal.component, modal.props) }).use(store));
   };
-  return { store, requests, editButton, pressE, unmount, formHtml };
+  const mountForm = () => {
+    const modal = store.state.ui.modal;
+    const form = renderer.createApp(modal.component, modal.props).use(store);
+    const host = node('root');
+    const component = form.mount(host);
+    t.after(() => form.unmount());
+    return { component, field: id => find(host, el => el.props.id === id) };
+  };
+  return { store, requests, editButton, pressE, unmount, formHtml, mountForm, mount };
 }
 
 for (const trigger of ['click', 'keyboard']) {
+  test(`${trigger}: map navigation opens Edit before the single detail request returns`, async t => {
+    const color = trigger === 'click' ? '#336699' : null;
+    const f = fixture(t, { selectedRoom: { ...room(), color, zone: { id: 9 } } });
+    if (trigger === 'click') f.editButton().props.onClick();
+    else f.pressE();
+    assert.equal(f.store.state.ui.modal.props.data.color, color);
+    assert.match(await f.formHtml(), /id="field-color"/);
+    const urls = f.requests.map(({ config }) => config.url);
+    assert.deepEqual(urls, ['/builder/worlds/1/rooms/2/', '/builder/worlds/1/zones/9/']);
+    f.requests[0].resolve({ data: { ...room(), color, zone: { id: 9 }, doors: {} } });
+    await settle();
+    f.requests[1].resolve({ data: { id: 9 } });
+    await settle();
+    assert.equal(f.requests.length, 2);
+    assert.deepEqual(f.store.state.builder.room.doors, {});
+  });
+
   test(`${trigger}: Edit waits for full details and retains the saved color`, async t => {
     const f = fixture(t);
     if (trigger === 'click') f.editButton().props.onClick();
@@ -140,6 +173,56 @@ for (const trigger of ['click', 'keyboard']) {
     assert.match(await f.formHtml(), /id="field-color"[^>]*value="#336699"/);
   });
 }
+
+test('navigation reuses details that finished loading before the room page mounted', async t => {
+  const f = fixture(t, { selectedRoom: { ...room(), color: null }, deferMount: true });
+  f.requests[0].resolve({ data: { ...room(), color: 'red' } });
+  await settle();
+  f.mount();
+  f.pressE();
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.store.state.ui.modal.props.data.color, 'red');
+});
+
+test('a rank 1 builder without a matching assignment waits for room access', async t => {
+  const f = fixture(t, { rank: 1, selectedRoom: { ...room(), color: null } });
+  f.pressE();
+  assert.equal(f.store.state.ui.modal.isOpen, false);
+  assert.equal(f.requests.length, 1);
+  f.requests[0].reject({ response: { status: 403 } });
+  await settle();
+  assert.equal(f.store.state.ui.modal.isOpen, false);
+});
+
+test('a zone assignment permits immediate Edit and a subsequent denial closes it', async t => {
+  const f = fixture(t, { rank: 1, assignments: [{ key: 'zone.1' }],
+    selectedRoom: { ...room(), zone: { id: 1, key: 'zone.1' }, color: null },
+  });
+  f.pressE();
+  assert.equal(f.store.state.ui.modal.isOpen, true);
+  f.requests[0].reject({ response: { status: 403 } });
+  await settle();
+  assert.equal(f.store.state.ui.modal.isOpen, false);
+  assert.equal(f.requests.length, 1);
+});
+
+test('saving before the detail response sends only edited fields and keeps the newer save', async t => {
+  const f = fixture(t, { selectedRoom: { ...room(), color: 'red' } });
+  f.pressE();
+  const { component, field } = f.mountForm();
+  const input = field('field-name');
+  input.value = 'Renamed';
+  input.props.input({ target: input });
+  await nextTick();
+  const saved = component.submit();
+  assert.deepEqual(f.requests[1].config.data, { id: 2, name: 'Renamed' });
+  f.requests[1].resolve({ data: { ...room(), name: 'Renamed', color: 'green' } });
+  await saved;
+  f.requests[0].resolve({ data: { ...room(), color: 'red' } });
+  await settle();
+  assert.equal(f.store.state.builder.room.name, 'Renamed');
+  assert.equal(f.store.state.builder.room.color, 'green');
+});
 
 test('a room with no custom color still has an editable Color field', async t => {
   const f = fixture(t);
@@ -192,6 +275,18 @@ test('leaving the room cancels the pending editor even if its response arrives',
   f.requests.at(-1).resolve({ data: { ...room(), color: 'red', doors: {} } });
   await settle();
   assert.equal(f.store.state.ui.modal.isOpen, false);
+});
+
+test('leaving the new room cancels the request adopted from its map click', async t => {
+  const f = fixture(t, { selectedRoom: room() });
+  f.pressE();
+  f.unmount();
+  assert.equal(f.requests.length, 1);
+  assert.ok(f.requests[0].config.cancelToken.reason);
+  f.requests[0].resolve({ data: { ...room(), color: 'red' } });
+  await settle();
+  assert.equal(f.store.state.ui.modal.isOpen, false);
+  assert.equal(f.store.state.builder.room.color, undefined);
 });
 
 test('a failed detail request leaves Edit closed and allows retry', async t => {
