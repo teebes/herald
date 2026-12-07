@@ -53,7 +53,7 @@ function createFixture() {
 
   const selections = [];
   store.subscribe(({ type }, state) => {
-    if (type === 'builder/room_set' || type === 'builder/room_clear') {
+    if (['builder/room_set', 'builder/room_details_set', 'builder/room_clear'].includes(type)) {
       selections.push(state.builder.room?.id ?? null);
     }
   });

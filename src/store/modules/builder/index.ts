@@ -20,6 +20,7 @@ interface BuilderState {
   world?: any;
   rooms?: Room[];
   room?: Room | null;
+  room_details_loaded: boolean;
   map?: any;
   showing?: "world" | "zone" | "room" | "mob_templates" | "item_templates";
   //mob_template?: any;
@@ -42,6 +43,7 @@ const initial_state = (): BuilderState => {
     zone: null,
     zone_rooms: [],
     room: null,
+    room_details_loaded: false,
     rooms: [],
     map: null,
     map_index: null,
@@ -351,7 +353,7 @@ const actions = {
 
       const room_data = resp.data;
       delete room_data["map"];
-      commit("room_set", room_data);
+      commit("room_details_set", room_data);
       return room_data;
     } catch (error: any) {
       if (!isCurrentRequest()) return;
@@ -372,7 +374,7 @@ const actions = {
       payload
     );
     const new_room = resp.data;
-    commit("room_set", new_room);
+    commit("room_details_set", new_room);
     commit("map_deindex", [old_room]);
     commit("map_add", [new_room]);
     if (new_room.zone.id != state.zone.id) {
@@ -573,14 +575,22 @@ const mutations = {
 
   room_set: (state, room) => {
     state.room = room;
+    state.room_details_loaded = false;
+  },
+
+  room_details_set: (state, room) => {
+    state.room = room;
+    state.room_details_loaded = true;
   },
 
   room_fetch_request_set: (state, request) => {
     state.room_fetch_request = request;
+    state.room_details_loaded = false;
   },
 
   room_clear: (state) => {
     state.room = null;
+    state.room_details_loaded = false;
   },
 
   zone_set: (state, zone) => {

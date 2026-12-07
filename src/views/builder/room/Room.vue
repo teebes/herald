@@ -76,6 +76,7 @@ const route = useRoute();
 const router = useRouter();
 const roomRequest = axios.CancelToken.source();
 const openingEditor = ref(false);
+let pendingDetails: Promise<any> | undefined;
 
 const map = computed(() => store.state.builder.map);
 const center_key = computed(() => store.state.builder.room.key);
@@ -109,14 +110,20 @@ const onTypeE = (e: KeyboardEvent) => {
   if (key === "e") editInfo();
 };
 
-onMounted(async () => {
-  window.addEventListener("keypress", onTypeE);
-  // The selected room may contain only map data, so fetch its full details.
-  const room = await store.dispatch("builder/room_fetch", {
+const fetchRoomDetails = () => {
+  pendingDetails ??= store.dispatch("builder/room_fetch", {
     world_id: route.params.world_id,
     room_id: route.params.room_id,
     cancelToken: roomRequest.token
+  }).finally(() => {
+    pendingDetails = undefined;
   });
+  return pendingDetails;
+};
+
+onMounted(async () => {
+  window.addEventListener("keypress", onTypeE);
+  const room = await fetchRoomDetails();
   if (!room || roomRequest.token.reason) return;
 
   if (store.state.builder.zone?.id != room.zone.id) {
@@ -134,20 +141,18 @@ onUnmounted(() => {
 });
 
 const editInfo = async () => {
-  if (!room.value || openingEditor.value || roomRequest.token.reason) return;
-  const roomId = room.value.id;
+  const roomId = route.params.room_id;
+  if (room.value?.id != roomId || openingEditor.value || roomRequest.token.reason) return;
   openingEditor.value = true;
   try {
-    // Map records omit fields such as color. Open only with full room details.
-    const details = await store.dispatch("builder/room_fetch", {
-      world_id: route.params.world_id,
-      room_id: roomId,
-      cancelToken: roomRequest.token
-    });
-    if (!details || roomRequest.token.reason || room.value?.id != roomId || store.state.ui.modal.isOpen) return;
+    if (!store.state.builder.room_details_loaded) {
+      const details = await fetchRoomDetails();
+      if (!details || !store.state.builder.room_details_loaded) return;
+    }
+    if (roomRequest.token.reason || room.value?.id != roomId || store.state.ui.modal.isOpen) return;
 
     store.commit("ui/modal/open_form", {
-      data: details,
+      data: room.value,
       schema: BUILDER_FORMS.ROOM_INFO,
       action: "builder/room_save"
     });

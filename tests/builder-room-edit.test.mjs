@@ -47,6 +47,7 @@ const settle = async () => { await new Promise(resolve => setImmediate(resolve))
 function fixture(t) {
   const requests = [];
   const request = config => new Promise((resolve, reject) => requests.push({ config, resolve, reject }));
+  request.put = (url, data) => request({ method: 'put', url, data });
   request.CancelToken = axios.CancelToken;
   request.isCancel = axios.isCancel;
   const listeners = new Map();
@@ -70,7 +71,7 @@ function fixture(t) {
   store.commit('builder/world_set', { id: 1, factions: [], builder_info: { builder_rank: 3 } });
   store.commit('builder/zone_set', { id: 1 });
   store.commit('builder/room_set', room());
-  store.state.builder.map = {};
+  store.commit('builder/map_add', [room()]);
 
   // Minimal Vue host: retain rendered elements and handlers without a DOM dependency.
   const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null });
@@ -120,15 +121,23 @@ for (const trigger of ['click', 'keyboard']) {
     assert.equal(f.editButton().props.disabled, true);
     f.pressE();
     f.editButton().props.onClick();
-    assert.equal(f.requests.length, 2, 'repeated Edit must not start more requests');
-    f.requests[0].resolve({ data: { ...room(), color: '#111111', doors: {} } });
-    await settle();
-    assert.equal(f.store.state.ui.modal.isOpen, false, 'the obsolete mount request must not open Edit');
-    f.requests[1].resolve({ data: { ...room(), color: '#336699', doors: {} } });
+    assert.equal(f.requests.length, 1, 'Edit must share the pending page request');
+    f.requests[0].resolve({ data: { ...room(), color: '#336699', doors: {} } });
     await settle();
     assert.equal(f.store.state.ui.modal.props.data.color, '#336699');
     assert.match(await f.formHtml(), /id="field-color"[^>]*value="#336699"/);
     assert.equal(f.editButton().props.disabled, false);
+  });
+
+  test(`${trigger}: editing a loaded room opens immediately without a request`, async t => {
+    const f = fixture(t);
+    f.requests[0].resolve({ data: { ...room(), color: '#336699', doors: {} } });
+    await settle();
+    if (trigger === 'click') f.editButton().props.onClick();
+    else f.pressE();
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.store.state.ui.modal.props.data.color, '#336699');
+    assert.match(await f.formHtml(), /id="field-color"[^>]*value="#336699"/);
   });
 }
 
@@ -140,12 +149,36 @@ test('a room with no custom color still has an editable Color field', async t =>
   assert.match(await f.formHtml(), /id="field-color"/);
 });
 
+test('reopening Edit after a save uses the updated room immediately', async t => {
+  const f = fixture(t);
+  f.requests[0].resolve({ data: { ...room(), color: 'red' } });
+  await settle();
+  const saved = f.store.dispatch('builder/room_save', { color: 'green' });
+  f.requests[1].resolve({ data: { ...room(), color: 'green' } });
+  await saved;
+  f.editButton().props.onClick();
+  assert.equal(f.requests.length, 2, 'only the initial GET and save PUT are needed');
+  assert.equal(f.store.state.ui.modal.props.data.color, 'green');
+});
+
+test('a map record replacing full details for the same room requires a fresh load', async t => {
+  const f = fixture(t);
+  f.requests[0].resolve({ data: { ...room(), color: 'red' } });
+  await settle();
+  f.store.commit('builder/room_set', room());
+  f.editButton().props.onClick();
+  assert.equal(f.store.state.ui.modal.isOpen, false);
+  f.requests[1].resolve({ data: { ...room(), color: 'green' } });
+  await settle();
+  assert.equal(f.store.state.ui.modal.props.data.color, 'green');
+});
+
 test('selecting another room while Edit is loading does not open the old editor', async t => {
   const f = fixture(t);
   f.editButton().props.onClick();
   await f.store.dispatch('builder/room_select', room(3));
-  f.requests[1].resolve({ data: { ...room(), color: 'red', doors: {} } });
-  f.requests[2].resolve({ data: { ...room(3), color: 'blue', doors: {} } });
+  f.requests[0].resolve({ data: { ...room(), color: 'red', doors: {} } });
+  f.requests[1].resolve({ data: { ...room(3), color: 'blue', doors: {} } });
   await settle();
   assert.equal(f.store.state.ui.modal.isOpen, false);
   assert.equal(f.store.state.builder.room.id, 3);
